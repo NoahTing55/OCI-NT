@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'backend/app/**'
+      - 'backend/requirements.txt'
       - 'backend/tests/**'
       - 'frontend/src/**'
       - 'frontend/package.json'
@@ -16,6 +17,11 @@ permissions:
 jobs:
   syntax-and-frontend:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,6 +41,41 @@ jobs:
           DATABASE_URL: 'sqlite://'
           REDIS_URL: 'redis://127.0.0.1:6379/0'
         run: python -m unittest discover -s backend/tests -p 'test_batch_import.py' -v
+      - name: Verify Redis broker and Celery worker startup
+        env:
+          PYTHONPATH: backend
+          DATABASE_URL: 'sqlite://'
+          REDIS_URL: 'redis://127.0.0.1:6379/0'
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python - <<'PY'
+          import redis
+          from kombu import Connection
+          assert redis.Redis.from_url("redis://127.0.0.1:6379/0").ping()
+          with Connection("redis://127.0.0.1:6379/0") as conn:
+              conn.connect()
+          print("REDIS_KOMBU_TRANSPORT_OK", redis.__version__)
+          PY
+          celery -A app.workers.celery_app.celery worker --loglevel=warning --concurrency=1 > /tmp/oci-ci-worker.log 2>&1 &
+          worker_pid=$!
+          trap 'kill "$worker_pid" 2>/dev/null || true' EXIT
+          success=0
+          for attempt in $(seq 1 30); do
+            if celery -A app.workers.celery_app.celery inspect ping --timeout=2 2>/dev/null | grep -q pong; then
+              success=1
+              break
+            fi
+            if ! kill -0 "$worker_pid" 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          if [ "$success" != 1 ]; then
+            tail -n 100 /tmp/oci-ci-worker.log
+            exit 1
+          fi
+          echo "CELERY_WORKER_PONG_OK"
       - name: Node setup
         uses: actions/setup-node@v4
         with:
