@@ -5,7 +5,8 @@ const api = axios.create({ baseURL: '/api', timeout: 30000 })
 // 账号
 export const listAccounts = () => api.get('/accounts').then((r) => r.data)
 export const createAccount = (data) => api.post('/accounts', data).then((r) => r.data)
-export const batchImportAccounts = (accounts) => api.post('/accounts/batch-import', { accounts }).then((r) => r.data)
+// 账户保存通常很快；批量过大时单独给导入留余量，不改变其他接口的 30 秒配置。
+export const batchImportAccounts = (accounts) => api.post('/accounts/batch-import', { accounts }, { timeout: 90000 }).then((r) => r.data)
 export const updateAccount = (id, data) => api.put(`/accounts/${id}`, data).then((r) => r.data)
 export const deleteAccount = (id) => api.delete(`/accounts/${id}`).then((r) => r.data)
 export const bindProxy = (id, proxy_id) => api.post(`/accounts/${id}/bind-proxy`, { proxy_id }).then((r) => r.data)
