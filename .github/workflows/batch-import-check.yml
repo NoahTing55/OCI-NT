@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'backend/app/**'
+      - 'backend/requirements.txt'
       - 'backend/tests/**'
       - 'frontend/src/**'
       - 'frontend/package.json'
@@ -16,6 +17,11 @@ permissions:
 jobs:
   syntax-and-frontend:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,6 +41,49 @@ jobs:
           DATABASE_URL: 'sqlite://'
           REDIS_URL: 'redis://127.0.0.1:6379/0'
         run: python -m unittest discover -s backend/tests -p 'test_batch_import.py' -v
+      - name: Verify Redis broker and actual Celery task consumption
+        env:
+          PYTHONPATH: backend
+          DATABASE_URL: 'sqlite:////tmp/oci-ci-smoke.db'
+          REDIS_URL: 'redis://127.0.0.1:6379/0'
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python - <<'PY'
+          import redis
+          from kombu import Connection
+          from app.core.deps import engine
+          from app.models.models import Base
+          assert redis.Redis.from_url("redis://127.0.0.1:6379/0").ping()
+          with Connection("redis://127.0.0.1:6379/0") as conn:
+              conn.connect()
+          Base.metadata.create_all(bind=engine)
+          print("REDIS_KOMBU_TRANSPORT_OK", redis.__version__)
+          PY
+          celery -A app.workers.celery_app.celery worker --loglevel=info --concurrency=1 > /tmp/oci-ci-worker.log 2>&1 &
+          worker_pid=$!
+          trap 'kill "$worker_pid" 2>/dev/null || true' EXIT
+          python - <<'PY'
+          from app.workers.account_tasks import detect_imported_account
+          detect_imported_account.delay(0)
+          print("CELERY_TEST_TASK_QUEUED")
+          PY
+          success=0
+          for attempt in $(seq 1 45); do
+            if grep -q "自动识别已跳过不存在的账号 0" /tmp/oci-ci-worker.log; then
+              success=1
+              break
+            fi
+            if ! kill -0 "$worker_pid" 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          if [ "$success" != 1 ]; then
+            tail -n 100 /tmp/oci-ci-worker.log
+            exit 1
+          fi
+          echo "CELERY_TASK_CONSUMED_OK"
       - name: Node setup
         uses: actions/setup-node@v4
         with:
