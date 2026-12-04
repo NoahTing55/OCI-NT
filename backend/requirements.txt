@@ -10,7 +10,8 @@ httpx[socks]==0.28.1
 PySocks==1.7.1
 cryptography==50.0.0
 celery==5.4.0
-redis==5.2.1
+# Kombu Redis transport requires redis-py >= 6.1; 6.4 is compatible with Python 3.11.
+redis==6.4.0
 apscheduler==3.10.4
 alembic==1.13.3
 # M4：登录鉴权 + TOTP 双因素
