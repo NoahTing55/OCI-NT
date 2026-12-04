@@ -12,6 +12,8 @@ cryptography==50.0.0
 celery==5.4.0
 # Kombu Redis transport requires redis-py >= 6.1; 6.4 is compatible with Python 3.11.
 redis==6.4.0
+# Kombu imports packaging.version at runtime (needed to start Redis transport).
+packaging==25.0
 apscheduler==3.10.4
 alembic==1.13.3
 # M4：登录鉴权 + TOTP 双因素
