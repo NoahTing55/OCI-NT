@@ -43,9 +43,11 @@ class BatchImportFail(BaseModel):
 
 
 class BatchImportResponse(BaseModel):
-    """批量导入结果。"""
+    """批量导入结果（成功写库与后台识别分别计数）。"""
     created: list[int] = Field(default_factory=list, description="成功创建的账号 id")
-    failed: list[BatchImportFail] = Field(default_factory=list, description="失败明细")
+    failed: list[BatchImportFail] = Field(default_factory=list, description="解析或保存失败明细")
+    skipped: list[int] = Field(default_factory=list, description="同 OCI API 身份已存在，跳过的账号 id")
+    queue_failed: list[int] = Field(default_factory=list, description="账号已保存，但后台自动识别入队失败的账号 id")
 
 
 class AccountUpdate(BaseModel):
