@@ -1,0 +1,31 @@
+name: Batch import patch checks
+
+on:
+  pull_request:
+    paths:
+      - 'backend/app/**'
+      - 'frontend/src/**'
+      - 'frontend/package.json'
+      - '.github/workflows/batch-import-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  syntax-and-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Python syntax check
+        run: python3 -m compileall -q backend/app
+      - name: Node setup
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
