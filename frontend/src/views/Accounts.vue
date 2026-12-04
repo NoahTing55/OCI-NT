@@ -209,7 +209,7 @@
     </el-dialog>
 
     <!-- 批量导入账号：多份 config 一次导入 -->
-    <el-dialog :style="{ maxWidth: '92vw' }" v-model="batchImportVisible" title="批量导入账号" width="680px" class="batch-dialog">
+    <el-dialog :style="{ maxWidth: '92vw' }" v-model="batchImportVisible" title="批量导入账号" width="680px" class="batch-dialog" :close-on-click-modal="!batchSubmitting" :close-on-press-escape="!batchSubmitting" :show-close="!batchSubmitting">
 
       <div v-for="(item, idx) in batchItems" :key="idx" class="batch-item">
         <div class="batch-item-head">
@@ -245,6 +245,10 @@
         <div v-if="batchResult.created.length" class="batch-ok">
           成功导入 {{ batchResult.created.length }} 个账号
         </div>
+        <div v-if="batchResult.skipped?.length" class="batch-ok">已跳过重复账户 {{ batchResult.skipped.length }} 个</div>
+        <div v-if="batchResult.queue_failed?.length" class="batch-fail">
+          已保存 {{ batchResult.queue_failed.length }} 个账户，但后台自动识别未能排队，请稍后手动重新识别。
+        </div>
         <div v-if="batchResult.failed.length" class="batch-fail">
           <div>失败 {{ batchResult.failed.length }} 个：</div>
           <div v-for="f in batchResult.failed" :key="f.name" class="batch-fail-item">
@@ -253,8 +257,8 @@
         </div>
       </div>
       <template #footer>
-        <el-button @click="batchImportVisible = false">关闭</el-button>
-        <el-button type="primary" @click="submitBatchImport" :loading="batchSubmitting">开始导入</el-button>
+        <el-button @click="batchImportVisible = false" :disabled="batchSubmitting">关闭</el-button>
+        <el-button type="primary" @click="submitBatchImport" :loading="batchSubmitting" :disabled="batchSubmitting">开始导入</el-button>
       </template>
     </el-dialog>
 
@@ -736,6 +740,8 @@ const onDropSingleFile = (e, field) => {
   reader.readAsText(file)
 }
 const submitBatchImport = async () => {
+  // 防双击；不要在请求结果未知时自动提交第二次。
+  if (batchSubmitting.value) return
   const valid = batchItems.value.filter(i => i.config_text.trim() && i.private_key.trim())
   if (!valid.length) return ElMessage.error('请至少填写一组完整的 Config 和私钥')
   batchSubmitting.value = true
@@ -747,15 +753,27 @@ const submitBatchImport = async () => {
       private_key: i.private_key,
     })))
     batchResult.value = res
-    if (res.created.length) {
-      ElMessage.success(`成功导入 ${res.created.length} 个账号`)
-      load()
-    }
-    if (res.failed.length && !res.created.length) {
-      ElMessage.error('全部导入失败，见下方明细')
+    const created = res.created?.length || 0
+    const skipped = res.skipped?.length || 0
+    const failed = res.failed?.length || 0
+    const queueFailed = res.queue_failed?.length || 0
+    await load()
+    if (failed === 0 && queueFailed === 0) {
+      ElMessage.success(`导入完成：新增 ${created}，跳过重复 ${skipped}；账户资料将在后台识别`)
+      batchImportVisible.value = false
+    } else if (created || skipped) {
+      ElMessage.warning(`部分完成：新增 ${created}，跳过 ${skipped}，失败 ${failed}，后台排队异常 ${queueFailed}；请查看明细`)
+    } else {
+      ElMessage.error('导入未成功，请查看失败明细')
     }
   } catch (e) {
-    ElMessage.error('导入失败：' + (e.response?.data?.detail || e.message))
+    // 断线/超时只说明客户端没有收到结果，不代表后台没有保存账户。
+    if (!e.response || e.code === 'ECONNABORTED' || e.code === 'ETIMEDOUT') {
+      ElMessage.warning({ message: '导入响应未确认，账户可能已经保存。已尝试刷新列表，请核对后再决定是否重试。', duration: 8000 })
+      try { await load() } catch (_) { /* 保留原始填写内容 */ }
+    } else {
+      ElMessage.error('导入失败：' + (e.response?.data?.detail || e.message))
+    }
   } finally {
     batchSubmitting.value = false
   }
