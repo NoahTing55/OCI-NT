@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'backend/app/**'
+      - 'backend/tests/**'
       - 'frontend/src/**'
       - 'frontend/package.json'
       - '.github/workflows/batch-import-check.yml'
@@ -19,7 +20,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Python syntax check
-        run: python3 -m compileall -q backend/app
+        run: python3 -m compileall -q backend/app backend/tests
+      - name: Install backend dependencies
+        run: python3 -m pip install -r backend/requirements.txt
+      - name: Run import regression tests
+        env:
+          PYTHONPATH: backend
+          DATABASE_URL: 'sqlite://'
+          REDIS_URL: 'redis://127.0.0.1:6379/0'
+        run: python3 -m unittest discover -s backend/tests -p 'test_*.py' -v
       - name: Node setup
         uses: actions/setup-node@v4
         with:
