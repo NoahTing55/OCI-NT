@@ -24,4 +24,4 @@ celery.conf.update(
 
 # 放在末尾：注册任务模块。
 # batch_tasks 反向 import 本模块的 celery 对象，这样写可避免循环导入。
-from app.workers import batch_tasks  # noqa: E402,F401
+from app.workers import batch_tasks, account_tasks  # noqa: E402,F401

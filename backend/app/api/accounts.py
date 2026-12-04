@@ -4,6 +4,9 @@ from sqlalchemy.orm import Session
 
 import json
 import logging
+import hashlib
+
+from sqlalchemy import text
 
 from app.core.deps import get_db
 from app.core.oci_factory import build_client_for_account
@@ -287,46 +290,74 @@ def _parse_oci_config(config_text: str) -> dict:
 
 @router.post("/batch-import", response_model=BatchImportResponse)
 async def batch_import_accounts(data: BatchImportRequest, db: Session = Depends(get_db)):
-    """批量导入账号：每个条目解析 config + 私钥，逐个创建。
+    """快速保存账户，再由 Celery 独立识别 OCI 信息；不等待外部网络调用。"""
+    from app.workers.account_tasks import detect_imported_account
 
-    成功返回账号 id 列表，失败返回明细（不影响其他条目）。
-    """
     created: list[int] = []
     failed: list[dict] = []
+    skipped: list[int] = []
+    queue_failed: list[int] = []
+
     for idx, item in enumerate(data.accounts):
-        # 自定义名称：为空则先用临时名创建，拿到 id 后按 {城市}-{id}-{日期} 生成
-        name = item.name.strip()
+        name = (item.name or "").strip()
         try:
             cfg = _parse_oci_config(item.config_text)
+            # 同一租户、用户及密钥指纹是同一 API 身份；不同指纹允许并存。
+            identity = (cfg["tenancy_ocid"], cfg["user_ocid"], cfg["fingerprint"])
+            # PostgreSQL 事务级 advisory lock：避免并发批量请求先后均判断“不存在”。
+            # _create_account_core 内部 commit 会释放锁，等待方随后可以读到新账户。
+            if db.bind.dialect.name == "postgresql":
+                key_bytes = hashlib.sha256("\0".join(identity).encode()).digest()[:8]
+                lock_key = int.from_bytes(key_bytes, "big", signed=True)
+                db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
+            existing = db.query(Account.id).filter(
+                Account.tenancy_ocid == identity[0],
+                Account.user_ocid == identity[1],
+                Account.fingerprint == identity[2],
+            ).first()
+            if existing:
+                skipped.append(existing[0])
+                db.rollback()  # 释放可能持有的 advisory lock
+                continue
+
             use_auto_name = not name
             if use_auto_name:
                 name = f"tmp-{idx}"
             account_data = AccountCreate(
                 name=name,
-                tenancy_ocid=cfg["tenancy_ocid"],
-                user_ocid=cfg["user_ocid"],
-                fingerprint=cfg["fingerprint"],
+                tenancy_ocid=identity[0],
+                user_ocid=identity[1],
+                fingerprint=identity[2],
                 private_key=item.private_key.strip(),
                 region=cfg["region"],
             )
             account = _create_account_core(account_data, db)
             if use_auto_name:
-                # 按规则生成：{城市}-{日期}{序号}，如 Phoenix-2026101201
                 account.name = generate_account_name(cfg["region"], db)
                 db.commit()
-            # 自动识别账号类型和注册时间（失败不影响导入）
-            await _auto_detect_account_info(account, db)
-            created.append(account.id)
+            account_id = account.id
+            created.append(account_id)  # 已提交即算成功，与后台识别结果分离
+            try:
+                detect_imported_account.delay(account_id)
+            except Exception:
+                # 不允许队列故障将已提交账户误报为导入失败。
+                logger.exception("账号 %s 已保存，但自动识别任务未能入队", account_id)
+                queue_failed.append(account_id)
         except HTTPException as e:
-            failed.append({"name": name or f"第{idx + 1}个", "error": e.detail})
+            db.rollback()
+            failed.append({"name": name or f"第{idx + 1}个", "error": str(e.detail)})
         except ValueError as e:
+            db.rollback()
             failed.append({"name": name or f"第{idx + 1}个", "error": str(e)})
-        except Exception as e:
-            logger.warning("批量导入第 %d 个账号异常：%s", idx + 1, e)
-            failed.append({"name": name or f"第{idx + 1}个", "error": f"未知错误：{e}"})
+        except Exception:
+            db.rollback()
+            logger.exception("批量导入第 %d 个账号异常", idx + 1)
+            failed.append({"name": name or f"第{idx + 1}个", "error": "账户保存失败，请检查服务端日志"})
     return BatchImportResponse(
         created=created,
         failed=[BatchImportFail(**f) for f in failed],
+        skipped=skipped,
+        queue_failed=queue_failed,
     )
 
 @router.get("/{account_id}", response_model=AccountOut)
