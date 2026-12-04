@@ -15,13 +15,13 @@ from app.workers.celery_app import celery
 
 
 CONFIG = (
-    "[DEFAULT]\\n"
-    "user=ocid1.user.oc1..test\\n"
-    "fingerprint=aa:bb:cc\\n"
-    "tenancy=ocid1.tenancy.oc1..test\\n"
-    "region=us-phoenix-1\\n"
+    "[DEFAULT]\n"
+    "user=ocid1.user.oc1..test\n"
+    "fingerprint=aa:bb:cc\n"
+    "tenancy=ocid1.tenancy.oc1..test\n"
+    "region=us-phoenix-1\n"
 )
-PEM = "-----BEGIN PRIVATE KEY-----\\nTEST ONLY\\n-----END PRIVATE KEY-----"
+PEM = "-----BEGIN PRIVATE KEY-----\nTEST ONLY\n-----END PRIVATE KEY-----"
 
 
 def request(*names):
@@ -54,8 +54,8 @@ class ImportTests(unittest.TestCase):
         self.assertIn("accounts.detect_imported", celery.tasks)
 
     def test_success_returns_without_oci_lookup_and_duplicate_is_skipped(self):
-        with patch.object(accounts, "encrypt_text", return_value="encrypted"), \\
-             patch.object(detect_imported_account, "delay") as enqueue, \\
+        with patch.object(accounts, "encrypt_text", return_value="encrypted"), \
+             patch.object(detect_imported_account, "delay") as enqueue, \
              patch.object(accounts, "_auto_detect_account_info", side_effect=AssertionError("network called")):
             first = self.run_import("")
             self.assertEqual(len(first.created), 1)
@@ -67,7 +67,7 @@ class ImportTests(unittest.TestCase):
             self.assertEqual(self.count_accounts(), 1)
 
     def test_queue_failure_does_not_undo_saved_account(self):
-        with patch.object(accounts, "encrypt_text", return_value="encrypted"), \\
+        with patch.object(accounts, "encrypt_text", return_value="encrypted"), \
              patch.object(detect_imported_account, "delay", side_effect=RuntimeError("broker unavailable")):
             result = self.run_import("test")
             self.assertEqual(len(result.created), 1)
@@ -76,10 +76,10 @@ class ImportTests(unittest.TestCase):
             self.assertEqual(self.count_accounts(), 1)
 
     def test_parse_failure_does_not_abort_other_items(self):
-        bad = BatchImportItem(name="broken", config_text="[DEFAULT]\\nuser=no", private_key=PEM)
+        bad = BatchImportItem(name="broken", config_text="[DEFAULT]\nuser=no", private_key=PEM)
         good = BatchImportItem(name="good", config_text=CONFIG, private_key=PEM)
         payload = BatchImportRequest(accounts=[bad, good])
-        with patch.object(accounts, "encrypt_text", return_value="encrypted"), \\
+        with patch.object(accounts, "encrypt_text", return_value="encrypted"), \
              patch.object(detect_imported_account, "delay"):
             res = asyncio.run(accounts.batch_import_accounts(payload, self.db))
         self.assertEqual(len(res.failed), 1)
