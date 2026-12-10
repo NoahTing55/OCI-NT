@@ -40,9 +40,13 @@ async def _job_check_all():
     db = SessionLocal()
     try:
         results = await check_all_accounts(db)
-        logger.info("定时存活检查完成：%d 个账号", len(results))
+        failed = sum(1 for r in results if r["status"] == "unknown_error" and "内部异常" in r.get("message", ""))
+        logger.info("定时存活检查完成：总数=%d，内部异常=%d", len(results), failed)
+        if failed:
+            logger.error("定时存活检查部分账号发生内部异常：%d/%d", failed, len(results))
     except Exception:
         logger.exception("定时存活检查异常")
+        raise
     finally:
         db.close()
 
