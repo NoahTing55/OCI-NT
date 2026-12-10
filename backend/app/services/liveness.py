@@ -128,6 +128,13 @@ async def check_account_liveness(db: Session, account_id: int) -> dict:
 
     try:
         answered = await _probe_once()
+        if answered and status_code == 401:
+            # A single transient/incorrect 401 must not mark a working key invalid.
+            await asyncio.sleep(2)
+            answered = await _probe_once()
+            if status_code != 401:
+                logger.warning("账号 %s 首次返回 401，复核结果为 %s（%s）",
+                               account_name, status_code, err)
         if not answered:
             # 网络/代理异常时等 5 秒重试一次：代理偶发抽风不应直接标 ❌
             # 并触发 TG 状态变更通知（401/403/404 是明确答复，不重试）
