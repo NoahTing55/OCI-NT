@@ -5,6 +5,7 @@ Bot Token / Chat ID 改为动态读取（优先级：网页设置 DB > 环境变
 每次发送时解析（带 60 秒内存缓存），网页改完即时生效，不重启。
 各业务事件直接调用 send_message(text) 即可；未配置时只打日志不抛异常。
 """
+import asyncio
 import logging
 
 import httpx
@@ -28,6 +29,7 @@ def reload() -> None:
     """
     invalidate_cache("TG_BOT_TOKEN")
     invalidate_cache("TG_CHAT_ID")
+    invalidate_cache("TG_PROXY_URL")
 
 
 def get_tg_config() -> tuple[str, str]:
@@ -42,17 +44,28 @@ async def _post_message(token: str, chat_id: str, text: str) -> tuple[bool, str]
 
     返回 (ok, reason)，reason 为空表示成功。
     """
-    try:
-        async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
-            r = await client.post(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
-            )
-            if r.status_code != 200:
-                return False, f"Telegram API 返回 {r.status_code}：{r.text[:200]}"
-            return True, ""
-    except Exception as e:
-        return False, f"请求 Telegram API 异常：{e}"
+    proxy_url = str(get_setting("TG_PROXY_URL") or "").strip() or None
+    # Never log proxy credentials or the token-bearing request URL.
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(timeout=10, proxy=proxy_url, trust_env=False) as client:
+                r = await client.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
+                )
+            if r.status_code == 200:
+                return True, ""
+            # Bad credentials/chat IDs and malformed messages are not transient.
+            if r.status_code not in (429, 500, 502, 503, 504):
+                return False, f"Telegram API 返回 HTTP {r.status_code}"
+            reason = f"Telegram API 返回 HTTP {r.status_code}"
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.ProxyError):
+            reason = "Telegram 网络或代理连接失败"
+        except Exception as e:
+            return False, f"Telegram 请求异常：{type(e).__name__}"
+        if attempt < 2:
+            await asyncio.sleep(1 + attempt * 2)
+    return False, reason
 
 
 async def send_message(text: str) -> bool:

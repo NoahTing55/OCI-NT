@@ -34,6 +34,11 @@ WEB_SETTINGS = {
         "label": "Bot Token",
         "desc": "Telegram Bot Token（找 BotFather 获取）。留空则回退到环境变量 TG_BOT_TOKEN。",
     },
+    "TG_PROXY_URL": {
+        "group": "notify", "type": "str", "secret": True, "default": "",
+        "label": "Telegram 专用代理（可选）",
+        "desc": "仅用于 Telegram 通知，例如 socks5://user:password@host:port；留空则直连。",
+    },
     "TG_CHAT_ID": {
         "group": "notify", "type": "str", "secret": False, "default": "",
         "label": "Chat ID",
@@ -76,7 +81,7 @@ WEB_SETTINGS = {
 }
 
 # 入库前必须 Fernet 加密的键
-SECRET_KEYS = {"TG_BOT_TOKEN"}
+SECRET_KEYS = {"TG_BOT_TOKEN", "TG_PROXY_URL"}
 
 # 前端分区分组展示名（按 WEB_SETTINGS 定义顺序展示）
 GROUP_NAMES = {

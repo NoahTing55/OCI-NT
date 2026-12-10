@@ -1,6 +1,9 @@
 """区域订阅：升级账户查看/订阅新区域（免费账户无此能力）。"""
 import logging
 
+import httpx
+from oci import exceptions as oci_exceptions
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -72,6 +75,10 @@ async def list_region_subscriptions(account_id: int, db: Session = Depends(get_d
             }
             for s in subs
         ]
+    except (httpx.TimeoutException, httpx.ConnectError, httpx.ProxyError,
+            oci_exceptions.ConnectTimeout) as e:
+        logger.warning("账号 %s 查询区域订阅网络超时或连接失败：%s", account_id, type(e).__name__)
+        raise HTTPException(status_code=503, detail="OCI 网络或代理暂时不可用，请稍后重试") from e
     except RuntimeError as e:
         msg = str(e)
         # 订阅接口 404/403（免费账户、无额外订阅或权限问题）时返回空列表，

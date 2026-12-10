@@ -41,6 +41,11 @@ jobs:
           DATABASE_URL: 'sqlite://'
           REDIS_URL: 'redis://127.0.0.1:6379/0'
         run: python -m unittest discover -s backend/tests -p 'test_batch_import.py' -v
+      - name: Run liveness connection-pool regression tests
+        env:
+          PYTHONPATH: backend
+          DATABASE_URL: "sqlite://"
+        run: python -m unittest discover -s backend/tests -p "test_liveness_pool.py" -v
       - name: Verify Redis broker and actual Celery task consumption
         env:
           PYTHONPATH: backend

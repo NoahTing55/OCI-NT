@@ -65,6 +65,9 @@ async def check_account_liveness(db: Session, account_id: int) -> dict:
             "message": "账号不存在",
         }
     old_status = account.status
+    account_name = account.name
+    account_region = account.region
+    has_proxy = bool(account.proxy_id)
 
     try:
         client = build_client_for_account(account)
@@ -81,6 +84,10 @@ async def check_account_liveness(db: Session, account_id: int) -> dict:
             "message": "私钥解密失败：%s" % e,
         }
 
+    # OCI calls must not hold a checked-out DB connection while waiting on the network.
+    # Session.close() releases the transaction and the same Session can be reused later.
+    db.close()
+
     status_code = None
     err = None
     acct_info = {"account_type": None, "registered_at": None, "tenancy_name": None}
@@ -89,6 +96,8 @@ async def check_account_liveness(db: Session, account_id: int) -> dict:
         """单次探测。拿到 OCI 的明确 HTTP 答复（2xx/4xx 均算，不重试）返回 True；
         网络层失败（超时/代理故障）返回 False，可重试。"""
         nonlocal status_code, err, acct_info
+        status_code = None
+        err = None
         try:
             resp = await client.get_user()
             status_code = resp.status_code
@@ -119,6 +128,13 @@ async def check_account_liveness(db: Session, account_id: int) -> dict:
 
     try:
         answered = await _probe_once()
+        if answered and status_code == 401:
+            # A single transient/incorrect 401 must not mark a working key invalid.
+            await asyncio.sleep(2)
+            answered = await _probe_once()
+            if status_code != 401:
+                logger.warning("账号 %s 首次返回 401，复核结果为 %s（%s）",
+                               account_name, status_code, err)
         if not answered:
             # 网络/代理异常时等 5 秒重试一次：代理偶发抽风不应直接标 ❌
             # 并触发 TG 状态变更通知（401/403/404 是明确答复，不重试）
@@ -135,7 +151,12 @@ async def check_account_liveness(db: Session, account_id: int) -> dict:
     finally:
         await client.aclose()
 
-    new_status, message = _classify(status_code, err, has_proxy=bool(account.proxy_id))
+    new_status, message = _classify(status_code, err, has_proxy=has_proxy)
+    # Re-fetch after network I/O; do not write through a detached ORM object.
+    account = db.get(Account, account_id)
+    if account is None:
+        return {"account_id": account_id, "name": account_name, "status": "unknown_error",
+                "status_code": None, "message": "检查期间账号已删除"}
     account.status = new_status
     account.last_check_at = datetime.utcnow()
     # 账号类型：用户手动锁定过则不再自动覆盖
@@ -179,22 +200,31 @@ async def check_all_accounts(db: Session) -> list:
     import asyncio
     from collections import defaultdict
 
-    accounts = db.query(Account).order_by(Account.id).all()
+    accounts = db.query(Account.id, Account.proxy_id).order_by(Account.id).all()
     groups = defaultdict(list)
-    for account in accounts:
-        groups[account.proxy_id].append(account)
+    for account_id, proxy_id in accounts:
+        groups[proxy_id].append(account_id)
+    # Release the parent session before potentially minutes of OCI network activity.
+    db.rollback()
+    # The SQLAlchemy QueuePool defaults to 5+10 connections; cap concurrent probes.
+    semaphore = asyncio.Semaphore(6)
 
     async def _check_group(group_accounts: list) -> list:
         group_results = []
-        for i, account in enumerate(group_accounts):
+        for i, account_id in enumerate(group_accounts):
             if i > 0:
                 await asyncio.sleep(30)
-            # 每个协程用独立 session，避免并发共用 Session
-            group_db = SessionLocal()
-            try:
-                group_results.append(await check_account_liveness(group_db, account.id))
-            finally:
-                group_db.close()
+            async with semaphore:
+                # Each account gets a separate session; one failure must not cancel peers.
+                group_db = SessionLocal()
+                try:
+                    group_results.append(await check_account_liveness(group_db, account_id))
+                except Exception:
+                    logger.exception("账号 %s 批量存活检查异常", account_id)
+                    group_results.append({"account_id": account_id, "name": "", "status": "unknown_error",
+                                          "status_code": None, "message": "检查发生内部异常（原状态未更改）"})
+                finally:
+                    group_db.close()
         return group_results
 
     nested = await asyncio.gather(*(_check_group(g) for g in groups.values()))
