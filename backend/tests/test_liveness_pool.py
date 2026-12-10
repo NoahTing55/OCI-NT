@@ -57,8 +57,8 @@ class LivenessPoolTests(unittest.TestCase):
                 "account_type": None, "registered_at": None, "tenancy_name": None})
             client.get_tenancy_name = AsyncMock(return_value=None)
             client.aclose = AsyncMock()
-            with patch.object(liveness, "build_client_for_account", return_value=client), \\
-                 patch.object(liveness.asyncio, "sleep", new_callable=AsyncMock), \\
+            with patch.object(liveness, "build_client_for_account", return_value=client), \
+                 patch.object(liveness.asyncio, "sleep", new_callable=AsyncMock), \
                  patch.object(liveness.telegram, "send_message", new_callable=AsyncMock):
                 result = asyncio.run(liveness.check_account_liveness(db, 1))
             self.assertEqual(result["status"], "healthy")
