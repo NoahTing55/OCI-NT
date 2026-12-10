@@ -46,6 +46,24 @@ class LivenessPoolTests(unittest.TestCase):
             self.assertEqual(db.get(Account, 1).status, "healthy")
             client.aclose.assert_awaited_once()
 
+    def test_transient_401_is_not_saved_as_invalid_key(self):
+        with self.Session() as db:
+            client = SimpleNamespace()
+            responses = iter([401, 200])
+            async def get_user():
+                return SimpleNamespace(status_code=next(responses))
+            client.get_user = get_user
+            client.get_account_info = AsyncMock(return_value={
+                "account_type": None, "registered_at": None, "tenancy_name": None})
+            client.get_tenancy_name = AsyncMock(return_value=None)
+            client.aclose = AsyncMock()
+            with patch.object(liveness, "build_client_for_account", return_value=client), \\
+                 patch.object(liveness.asyncio, "sleep", new_callable=AsyncMock), \\
+                 patch.object(liveness.telegram, "send_message", new_callable=AsyncMock):
+                result = asyncio.run(liveness.check_account_liveness(db, 1))
+            self.assertEqual(result["status"], "healthy")
+            self.assertEqual(db.get(Account, 1).status, "healthy")
+
     def test_one_group_error_does_not_abort_other_groups(self):
         with self.Session() as db:
             db.add(Account(name="other", tenancy_ocid="tenancy", user_ocid="user2",
